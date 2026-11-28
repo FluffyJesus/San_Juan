@@ -26,4 +26,4 @@ The *San Juan* is modeled after a traditional late 18th / early 19th-century Spa
 2. Extract the `SanJuanShip` folder (`SanJuanShip.dll` + `sanjuan`) into `Sailwind\BepInEx\plugins\`.
 3. Sail to **Al'Nilem** — the *San Juan* awaits moored at the pier!
 
-The mod has been made with AI assistance.
+**The mod has been made with AI assistance.**
