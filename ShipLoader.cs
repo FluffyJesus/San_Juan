@@ -327,11 +327,12 @@ namespace SanJuanShip
         }
 
         /// Sailwind 0.41+ ShipyardUI requires BoatCustomColors on the boat root (missing it throws NullReferenceException
-        /// in UpdatePaintColorButtons and breaks the shipyard cursor). Wire our hull, trim, deckhouse, and masts cleanly
-        /// so shipyard painting works natively with zero external dependencies.
+        /// in UpdatePaintColorButtons and breaks the shipyard cursor). Resolved via reflection so the same DLL also runs
+        /// cleanly on Sailwind 0.40 where BoatCustomColors does not exist.
         static void AttachCustomColors(GameObject boat)
         {
-            if (boat.GetComponent<BoatCustomColors>() != null) return;
+            var ccType = Type.GetType("BoatCustomColors, Assembly-CSharp");
+            if (ccType == null || boat.GetComponent(ccType) != null) return;
             var allR = boat.GetComponentsInChildren<MeshRenderer>(true);
             Func<string[], MeshRenderer[]> FindR = (names) =>
                 allR.Where(r => r && names.Contains(r.name) && r.sharedMaterial != null).ToArray();
@@ -341,18 +342,19 @@ namespace SanJuanShip
             var roofR = FindR(new[] { "Deckhouse" });
             var mastR = FindR(new[] { "MainMast", "MainMast_V", "MainMast_A", "ForeMast_R", "ForeMast_V", "MizzenMast", "Bowsprit", "MizzenOutrigger" });
 
-            var cc = boat.AddComponent<BoatCustomColors>();
-            cc.mainHulls = hullR;
-            cc.trims = trimR;
-            cc.upperHulls = new MeshRenderer[0];
-            cc.roofs = roofR;
-            cc.masts = mastR;
-            cc.mainHullsExtra = new MeshRenderer[0];
+            var cc = boat.AddComponent(ccType);
+            Action<string, object> Set = (fn, val) => { var fi = ccType.GetField(fn, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance); if (fi != null) fi.SetValue(cc, val); };
+            Set("mainHulls", hullR);
+            Set("trims", trimR);
+            Set("upperHulls", new MeshRenderer[0]);
+            Set("roofs", roofR);
+            Set("masts", mastR);
+            Set("mainHullsExtra", new MeshRenderer[0]);
 
-            if (hullR.Length > 0) cc.paintedMainHullMat = new Material(hullR[0].sharedMaterial);
-            if (trimR.Length > 0) cc.paintedTrimMat = new Material(trimR[0].sharedMaterial);
-            if (roofR.Length > 0) cc.paintedRoofMat = new Material(roofR[0].sharedMaterial);
-            if (mastR.Length > 0) cc.paintedMastMat = new Material(mastR[0].sharedMaterial);
+            if (hullR.Length > 0) Set("paintedMainHullMat", new Material(hullR[0].sharedMaterial));
+            if (trimR.Length > 0) Set("paintedTrimMat", new Material(trimR[0].sharedMaterial));
+            if (roofR.Length > 0) Set("paintedRoofMat", new Material(roofR[0].sharedMaterial));
+            if (mastR.Length > 0) Set("paintedMastMat", new Material(mastR[0].sharedMaterial));
         }
     }
 
