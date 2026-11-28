@@ -71,6 +71,7 @@ namespace SanJuanShip
             foreach (var rd in Boat.GetComponentsInChildren<Rudder>(true)) rd.gameObject.AddComponent<SJRudderReset>();
             foreach (var t in Boat.GetComponentsInChildren<Transform>(true).Where(t => t.name == "SJ sheet att").ToList())
                 t.gameObject.AddComponent<SJSheetBlockSwitch>().Init(Boat.transform);
+            AttachCustomColors(Boat);
 
             var islName = Plugin.SpawnIsland.Value;
             var isl = (string.IsNullOrEmpty(islName) || islName == "WORLD") ? null : world.Find(islName);
@@ -309,8 +310,7 @@ namespace SanJuanShip
                 if (!node) continue;
                 bool needs = node.GetComponent<HullSplash8>() || node.GetComponent<WaveSplashZone>() || node.GetComponent<LitParticles>() || node.name == "splash";
                 if (!needs || node.GetComponent<ParticleSystem>()) continue;
-                var src = sources.FirstOrDefault(p => p.name == node.name && p.transform.parent && p.transform.parent.name.Contains("santa"))
-                       ?? sources.FirstOrDefault(p => p.name == node.name);
+                var src = sources.FirstOrDefault(p => p.name == node.name);
                 if (src == null && node.GetComponent<HullSplash8>() && node.GetComponent<AudioSource>() && !node.name.StartsWith("hull_splash")) continue;   // audio-only splash nodes
                 if (src == null)
                 {
@@ -324,6 +324,35 @@ namespace SanJuanShip
                 UnityEngine.Object.DestroyImmediate(node.gameObject); done++;
             }
             L("particles: " + done + " nodes from the game's boats, " + off + " without a source (switched off)");
+        }
+
+        /// Sailwind 0.41+ ShipyardUI requires BoatCustomColors on the boat root (missing it throws NullReferenceException
+        /// in UpdatePaintColorButtons and breaks the shipyard cursor). Wire our hull, trim, deckhouse, and masts cleanly
+        /// so shipyard painting works natively with zero external dependencies.
+        static void AttachCustomColors(GameObject boat)
+        {
+            if (boat.GetComponent<BoatCustomColors>() != null) return;
+            var allR = boat.GetComponentsInChildren<MeshRenderer>(true);
+            Func<string[], MeshRenderer[]> FindR = (names) =>
+                allR.Where(r => r && names.Contains(r.name) && r.sharedMaterial != null).ToArray();
+
+            var hullR = FindR(new[] { "SJ_Static_hull_exterior" });
+            var trimR = FindR(new[] { "SJ_Static_walnut" });
+            var roofR = FindR(new[] { "Deckhouse" });
+            var mastR = FindR(new[] { "MainMast", "MainMast_V", "MainMast_A", "ForeMast_R", "ForeMast_V", "MizzenMast", "Bowsprit", "MizzenOutrigger" });
+
+            var cc = boat.AddComponent<BoatCustomColors>();
+            cc.mainHulls = hullR;
+            cc.trims = trimR;
+            cc.upperHulls = new MeshRenderer[0];
+            cc.roofs = roofR;
+            cc.masts = mastR;
+            cc.mainHullsExtra = new MeshRenderer[0];
+
+            if (hullR.Length > 0) cc.paintedMainHullMat = new Material(hullR[0].sharedMaterial);
+            if (trimR.Length > 0) cc.paintedTrimMat = new Material(trimR[0].sharedMaterial);
+            if (roofR.Length > 0) cc.paintedRoofMat = new Material(roofR[0].sharedMaterial);
+            if (mastR.Length > 0) cc.paintedMastMat = new Material(mastR[0].sharedMaterial);
         }
     }
 
