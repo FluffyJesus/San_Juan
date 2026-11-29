@@ -12,7 +12,7 @@ namespace SanJuanShip
     {
         public const string Guid = "sanjuan.ship";
         public const string Name = "SanJuanShip";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
         internal static string Dir => Path.GetDirectoryName(typeof(Plugin).Assembly.Location);

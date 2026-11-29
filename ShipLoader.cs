@@ -69,6 +69,12 @@ namespace SanJuanShip
             Particles(Boat.transform);
             Flags(Boat.transform);
             foreach (var rd in Boat.GetComponentsInChildren<Rudder>(true)) rd.gameObject.AddComponent<SJRudderReset>();
+            foreach (var td in Boat.GetComponentsInChildren<GPButtonTrapdoor>(true))
+            {
+                td.gameObject.AddComponent<SJTrapdoorWalkSync>();
+                if (td.name == "WaistGrating") td.gameObject.AddComponent<SJGratingOutlineGuard>();
+            }
+            SetupOutlines(Boat.transform);
             foreach (var t in Boat.GetComponentsInChildren<Transform>(true).Where(t => t.name == "SJ sheet att").ToList())
                 t.gameObject.AddComponent<SJSheetBlockSwitch>().Init(Boat.transform);
             AttachCustomColors(Boat);
@@ -356,6 +362,87 @@ namespace SanJuanShip
             if (roofR.Length > 0) Set("paintedRoofMat", new Material(roofR[0].sharedMaterial));
             if (mastR.Length > 0) Set("paintedMastMat", new Material(mastR[0].sharedMaterial));
         }
+
+        /// Forwards GoPointerButton hover/active outlines from invisible control nodes onto our actual visual meshes
+        /// (tiller + knob, windlass barrel + coil, and anchor).
+        static void SetupOutlines(Transform boat)
+        {
+            var all = boat.GetComponentsInChildren<Transform>(true);
+            Func<string, GameObject> Find = (n) => { var t = all.FirstOrDefault(x => x && x.name == n); return t ? t.gameObject : null; };
+            var tillerCtrl = Find("tiller control");
+            if (tillerCtrl)
+                tillerCtrl.AddComponent<SJOutlineProxy>().Init(new[] { Find("Tiller"), Find("TillerKnob") }, true);
+            var winch = Find("anchor winch");
+            if (winch)
+                winch.AddComponent<SJOutlineProxy>().Init(new[] { Find("WindlassBarrel"), Find("WindlassCoil") }, false);
+            var anchor = Find("anchor (san juan)");
+            if (anchor)
+                anchor.AddComponent<SJOutlineProxy>().Init(new[] { Find("Anchor") }, false);
+        }
+    }
+
+    /// Mirrors a GoPointerButton's cakeslice.Outline state onto one or more real visual MeshRenderers.
+    /// When trackCenter is true (tiller), also keeps the button's world position centered on the live visual mesh.
+    internal class SJOutlineProxy : MonoBehaviour
+    {
+        static readonly FieldInfo OutlineField = typeof(GoPointerButton).GetField("outline", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        GoPointerButton btn;
+        cakeslice.Outline src;
+        readonly List<cakeslice.Outline> targets = new List<cakeslice.Outline>();
+        Renderer trackRenderer;
+        bool trackCenter;
+        bool inited;
+
+        public void Init(GameObject[] visualTargets, bool followCenter)
+        {
+            trackCenter = followCenter;
+            if (visualTargets == null) return;
+            foreach (var go in visualTargets)
+            {
+                if (!go) continue;
+                var mr = go.GetComponent<MeshRenderer>();
+                if (!mr) continue;
+                if (trackRenderer == null) trackRenderer = mr;
+                var ol = go.GetComponent<cakeslice.Outline>() ?? go.AddComponent<cakeslice.Outline>();
+                ol.enabled = false;
+                targets.Add(ol);
+            }
+        }
+
+        void LateUpdate()
+        {
+            if (trackCenter && trackRenderer)
+                transform.position = trackRenderer.bounds.center;
+            if (!inited && targets.Count > 0)
+            {
+                btn = GetComponent<GoPointerButton>();
+                if (btn != null && OutlineField != null)
+                {
+                    var dummy = OutlineField.GetValue(btn) as cakeslice.Outline;
+                    if (dummy != null)
+                    {
+                        // Replace GoPointerButton.outline with our real visual mesh outline and destroy the dummy one:
+                        // the dummy sits on a hidden empty MeshRenderer (null sharedMaterials), which throws NRE in
+                        // cakeslice.OutlineEffect.OnPreRender and aborts drawing ALL outlines!
+                        OutlineField.SetValue(btn, targets[0]);
+                        dummy.enabled = false;
+                        Destroy(dummy);
+                        src = targets[0];
+                        inited = true;
+                    }
+                }
+            }
+            if (src == null) return;
+            bool on = src.enabled;
+            int col = src.color;
+            for (int i = 1; i < targets.Count; i++)
+            {
+                var o = targets[i];
+                if (!o) continue;
+                if (o.color != col) o.color = col;
+                if (o.enabled != on) o.enabled = on;
+            }
+        }
     }
 
     /// Main mast A (aft): its lateen sheet block stands in one of two places - with the deckhouse or with the historic
@@ -468,6 +555,80 @@ namespace SanJuanShip
         }
     }
 
+    /// Prevents San Juan's own anchor / mooring ropes / internal triggers from triggering false bottom-scrape sounds on waves.
+    [HarmonyLib.HarmonyPatch(typeof(BoatImpactSounds))]
+    internal static class SJImpactSoundFilterPatch
+    {
+        static bool IsOwnPart(Collider c)
+        {
+            if (c == null || ShipLoader.Boat == null) return false;
+            var bt = ShipLoader.Boat.transform;
+            if (c.transform.IsChildOf(bt)) return true;
+            if (c.name == "anchor (san juan)" || c.GetComponentInParent<PickupableBoatMooringRope>() != null) return true;
+            return false;
+        }
+
+        [HarmonyLib.HarmonyPostfix]
+        [HarmonyLib.HarmonyPatch("IsScraping")]
+        static void PostfixScrape(BoatImpactSounds __instance, ref Collider __result)
+        {
+            if (__result == null || ShipLoader.Boat == null || !__instance.transform.IsChildOf(ShipLoader.Boat.transform)) return;
+            if (__result.isTrigger || IsOwnPart(__result)) __result = null;
+        }
+
+        [HarmonyLib.HarmonyPrefix]
+        [HarmonyLib.HarmonyPatch("Impact")]
+        static bool PrefixImpact(BoatImpactSounds __instance, Collision collision)
+        {
+            if (collision == null || ShipLoader.Boat == null || !__instance.transform.IsChildOf(ShipLoader.Boat.transform)) return true;
+            if (IsOwnPart(collision.collider)) return false;
+            return true;
+        }
+    }
+
+    /// Keeps fixed deck gratings (WaistGrating) from opening on bare-hand click, while still exposing
+    /// GPButtonTrapdoor so HatchTarp (normal priority) can cover/uncover/repair them with oiled canvas.
+    [HarmonyLib.HarmonyPatch(typeof(GPButtonTrapdoor), "OnActivate")]
+    internal static class SJFixedGratingPatch
+    {
+        [HarmonyLib.HarmonyPriority(HarmonyLib.Priority.Low)]
+        static bool Prefix(GPButtonTrapdoor __instance)
+        {
+            return __instance == null || __instance.name != "WaistGrating";
+        }
+    }
+
+    /// Hides the hover outline on WaistGrating unless the player is holding a HatchTarp canvas/oakum or the grating is covered.
+    internal class SJGratingOutlineGuard : MonoBehaviour
+    {
+        static readonly FieldInfo OutlineField = typeof(GoPointerButton).GetField("outline", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        static readonly FieldInfo PointedField = typeof(GoPointerButton).GetField("pointedAtBy", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        GPButtonTrapdoor td;
+        cakeslice.Outline ol;
+
+        void LateUpdate()
+        {
+            if (td == null) td = GetComponent<GPButtonTrapdoor>();
+            if (td == null) return;
+            if (ol == null && OutlineField != null) ol = OutlineField.GetValue(td) as cakeslice.Outline;
+            if (ol == null || !ol.enabled) return;
+
+            // Show outline if covered (HatchTarp sets lookText) or if player is holding oiled canvas / oakum
+            if (!string.IsNullOrEmpty(td.lookText)) return;
+            var ptr = PointedField != null ? PointedField.GetValue(td) as GoPointer : null;
+            if (ptr != null)
+            {
+                var held = ptr.GetHeldItem();
+                if (held != null)
+                {
+                    string tn = held.GetType().Name;
+                    if (tn == "ShipItemTarp" || tn == "ShipItemOakum") return;
+                }
+            }
+            ol.enabled = false;
+        }
+    }
+
     /// Clicking either hatch door (CompanionDoor_S or CompanionDoor_P) opens/closes both leaves together.
     [HarmonyLib.HarmonyPatch(typeof(GPButtonHouseDoor), "OnActivate")]
     internal static class SJPairedDoorsPatch
@@ -488,6 +649,26 @@ namespace SanJuanShip
             _syncing = true;
             try { other.OnActivate(); }
             finally { _syncing = false; }
+        }
+    }
+
+    /// GPButtonTrapdoor.Awake() spawns its walkCol directly under WALK SAN JUAN (not under the option's walkColObject),
+    /// so when CompanionSlide is disabled (Deckhouse active), its invisible BoxCollider stays active inside the deckhouse.
+    /// Keep the runtime walkCol's active state synced with the trapdoor itself.
+    internal class SJTrapdoorWalkSync : MonoBehaviour
+    {
+        static readonly FieldInfo WalkColField = typeof(GPButtonTrapdoor).GetField("walkCol", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        GPButtonTrapdoor td;
+        void Awake() { td = GetComponent<GPButtonTrapdoor>(); }
+        void Start() { Sync(gameObject.activeInHierarchy); }
+        void OnEnable() { Sync(true); }
+        void OnDisable() { Sync(false); }
+        void Sync(bool on)
+        {
+            if (td == null) td = GetComponent<GPButtonTrapdoor>();
+            if (td == null || WalkColField == null) return;
+            var wc = WalkColField.GetValue(td) as Transform;
+            if (wc != null && wc.gameObject.activeSelf != on) wc.gameObject.SetActive(on);
         }
     }
 
