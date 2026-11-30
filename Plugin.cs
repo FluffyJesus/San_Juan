@@ -12,7 +12,7 @@ namespace SanJuanShip
     {
         public const string Guid = "sanjuan.ship";
         public const string Name = "SanJuanShip";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
         internal static string Dir => Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
@@ -24,6 +24,7 @@ namespace SanJuanShip
         internal static ConfigEntry<Vector3> SpawnLocal;
         internal static ConfigEntry<float> SpawnHeading;
         internal static ConfigEntry<float> SpawnRootY;
+        internal static ConfigEntry<string> MoorFront, MoorBack;
 
         private void Awake()
         {
@@ -36,6 +37,10 @@ namespace SanJuanShip
             SpawnLocal = Config.Bind("Ship", "SpawnLocal", new Vector3(-49035.832f, -0.425f, -42965.609f), "Ship spawn coordinates (default: Al'Nilem pier)");
             SpawnHeading = Config.Bind("Ship", "SpawnHeading", 115.49f, "Ship spawn heading in degrees (default: Al'Nilem pier)");
             SpawnRootY = Config.Bind("Ship", "SpawnRootY", -1.6f, "Height of the boat root above sea level (when using an island node)");
+            MoorFront = Config.Bind("Ship", "MoorFront", "island 2 A (AlNilem)/dock_mooring (4)",
+                "Bow bollard at the spawn place, path under _shifting world (default: Al'Nilem pier); empty = none. Goes to the game's BoatMooringRopes.mooringFront");
+            MoorBack = Config.Bind("Ship", "MoorBack", "island 2 A (AlNilem)/dock_mooring",
+                "Stern bollard at the spawn place, path under _shifting world (default: Al'Nilem pier); empty = none. Goes to BoatMooringRopes.mooringBack");
             Harmony.CreateAndPatchAll(typeof(Plugin).Assembly, Guid);
             Log.LogInfo(Name + " " + Version + " loaded");
         }

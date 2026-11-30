@@ -114,6 +114,22 @@ namespace SanJuanShip
             if (anchor) guard.Add(anchor, Boat.transform);
             foreach (var r in Boat.GetComponentsInChildren<PickupableBoatMooringRope>(true)) guard.Add(r.transform, Boat.transform);
             Boat.AddComponent<SJDefaultSails>();
+            // mooring at the spawn pier the vanilla way (as OldChronian does): the game's BoatMooringRopes.Start puts the
+            // nearest coil on each of these bollards, and the coil's OnTriggerEnter moors it
+            var bmr = Boat.GetComponentInChildren<BoatMooringRopes>(true);
+            if (bmr)
+            {
+                Func<string, Transform> Bollard = p =>
+                {
+                    if (string.IsNullOrEmpty(p) || p.Trim().Length == 0) return null;
+                    var b = world.Find(p.Trim());
+                    if (!b || !b.GetComponent<GPButtonDockMooring>()) Plugin.Log.LogWarning("San Juan: mooring bollard '" + p + "' not found under " + world.name);
+                    return b && b.GetComponent<GPButtonDockMooring>() ? b : null;
+                };
+                bmr.mooringFront = Bollard(Plugin.MoorFront.Value);
+                bmr.mooringBack = Bollard(Plugin.MoorBack.Value);
+            }
+            else Plugin.Log.LogWarning("San Juan: no BoatMooringRopes on the prefab - no mooring at spawn");
             Boat.transform.SetParent(world, true);
             if (anchor) anchor.SetParent(world, true);
             UnityEngine.Object.Destroy(hold);
@@ -486,6 +502,8 @@ namespace SanJuanShip
             if (PrefabsDirectory.instance == null || PrefabsDirectory.instance.sails == null) return;
             wait -= Time.deltaTime; if (wait > 0f) return;
             done = true;
+            var so = GetComponent<SaveableObject>();
+            if (so != null && so.extraSetting) return; // purchased: its rig is the player's (even with no sails at all)
             var masts = GetComponentsInChildren<Mast>(true);
             if (masts.Any(m => m.sails != null && m.sails.Count > 0)) return; // save already loaded custom sails
             int added = 0;
@@ -500,43 +518,6 @@ namespace SanJuanShip
                 }
             }
             Plugin.Log.LogInfo("San Juan: installed " + added + " default sails (small lateen, big lateen mizzen, small jib)");
-            AutoMoorIfUnpurchased();
-        }
-
-        /// Ties the unpurchased ship's mooring ropes to the nearest pier bollards so it never drifts away before purchase.
-        void AutoMoorIfUnpurchased()
-        {
-            var so = GetComponent<SaveableObject>();
-            if (so == null || so.extraSetting) return; // already purchased
-            var ropes = GetComponentsInChildren<PickupableBoatMooringRope>(true);
-            if (ropes == null || ropes.Length == 0 || ropes.Any(r => r.IsMoored())) return;
-            var docks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>()
-                .Where(d => d && d.gameObject.activeInHierarchy && !d.transform.IsChildOf(transform))
-                .Where(d => { var c = d.GetComponent<Collider>(); return c && c.enabled; })
-                .ToList();
-            if (docks.Count == 0) return;
-            var used = new HashSet<GPButtonDockMooring>();
-            int moored = 0;
-            // Pair closest (rope, bollard) within 16 m, up to 2 lines (bow & stern)
-            var pairs = new List<Tuple<float, PickupableBoatMooringRope, GPButtonDockMooring>>();
-            foreach (var r in ropes)
-                foreach (var d in docks)
-                {
-                    float dist = Vector3.Distance(r.transform.position, d.transform.position);
-                    if (dist <= 16f) pairs.Add(Tuple.Create(dist, r, d));
-                }
-            pairs.Sort((a, b) => a.Item1.CompareTo(b.Item1));
-            var usedRopes = new HashSet<PickupableBoatMooringRope>();
-            foreach (var p in pairs)
-            {
-                if (moored >= 2) break;
-                if (usedRopes.Contains(p.Item2) || used.Contains(p.Item3)) continue;
-                p.Item2.MoorTo(p.Item3);
-                usedRopes.Add(p.Item2);
-                used.Add(p.Item3);
-                moored++;
-            }
-            if (moored > 0) Plugin.Log.LogInfo("San Juan: auto-moored " + moored + " lines to pier bollards");
         }
     }
 
@@ -547,7 +528,9 @@ namespace SanJuanShip
         private static void Prefix(SaveableBoatCustomization __instance, SaveBoatCustomizationData data)
         {
             if (ShipLoader.Boat == null || __instance.gameObject != ShipLoader.Boat || data == null || data.partActiveOptions == null) return;
-            if (data.partActiveOptions.Count != ShipLoader.PartCount)
+            // fewer saved parts = a save from before new parts were appended (e.g. Berth Steps): the game applies the
+            // first N and the rest keep their defaults -> keep it; more parts than we have can't be matched -> drop
+            if (data.partActiveOptions.Count > ShipLoader.PartCount)
             {
                 Plugin.Log.LogWarning("SanJuan: saved part options (" + data.partActiveOptions.Count + ") do not match " + ShipLoader.PartCount + " parts - defaults used");
                 data.partActiveOptions = null;
@@ -695,7 +678,9 @@ namespace SanJuanShip
         public void Add(Transform t, Transform boat)
         {
             items.Add(t); homeP.Add(boat.InverseTransformPoint(t.position)); homeR.Add(Quaternion.Inverse(boat.rotation) * t.rotation);
+            homeParent.Add(t.parent);
         }
+        readonly List<Transform> homeParent = new List<Transform>();
         void Update()
         {
             if (done || GameState.currentlyLoading) return;
@@ -705,10 +690,27 @@ namespace SanJuanShip
             {
                 var t = items[i]; if (!t) continue;
                 var home = transform.TransformPoint(homeP[i]);
-                if ((t.position - home).sqrMagnitude < 40f * 40f) continue;
-                t.position = home; t.rotation = transform.rotation * homeR[i];
+                // a dropped anchor legitimately lies up to its chain length (50 m) away: never touch a set anchor,
+                // and for a loose one only a distance no chain can reach means a broken save
+                var anc = t.GetComponent<Anchor>();
+                if (anc && anc.IsSet()) continue;
+                // a moored line lies at its bollard (MoorTo moves it there and parents it to the shifting world):
+                // pulling it aboard while the dock spring still holds the boat lost it altogether
+                var rope = t.GetComponent<PickupableBoatMooringRope>();
+                if (rope && rope.IsMoored()) continue;
+                float lim = anc ? 120f : 40f;
+                float d2 = (t.position - home).sqrMagnitude;
+                if (d2 < lim * lim) continue;
+                Plugin.Log.LogInfo("San Juan: " + t.name + " is " + Mathf.Sqrt(d2).ToString("0") + " m from its place on board (old save) - put back on board");
+                if (rope)
+                {
+                    // a line saved as moored hangs under the shifting world: back under its coil holder, unmoored
+                    if (homeParent[i] && t.parent != homeParent[i]) t.SetParent(homeParent[i], true);
+                    rope.ResetRopePos();
+                    var rso = t.GetComponent<SaveableObject>(); if (rso) rso.extraSetting = false;
+                }
+                else { t.position = home; t.rotation = transform.rotation * homeR[i]; }
                 var rb = t.GetComponent<Rigidbody>(); if (rb) { rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
-                Plugin.Log.LogInfo("San Juan: " + t.name + " was far from the ship (old save) - put back on board");
             }
         }
     }
