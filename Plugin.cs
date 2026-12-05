@@ -12,7 +12,7 @@ namespace SanJuanShip
     {
         public const string Guid = "sanjuan.ship";
         public const string Name = "SanJuanShip";
-        public const string Version = "1.0.2";
+        public const string Version = "1.1.0";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
         internal static string Dir => Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
@@ -31,7 +31,7 @@ namespace SanJuanShip
             Log = Logger;
             Instance = this;
             Enabled = Config.Bind("Ship", "Enabled", true, "Enable the San Juan ship mod");
-            ShipIndex = Config.Bind("Ship", "SceneIndex", 260, "Save slot of the San Juan; mooring ropes use +1..+4, the anchor +5");
+            ShipIndex = Config.Bind("Ship", "SceneIndex", 260, "Save slot of the San Juan; mooring ropes use +1..+4, the anchor +5; San Juanito (its boat) +6, grapnel +7, ropes +8..+11, launch coil +12");
             ShipPrice = Config.Bind("Ship", "Price", 100, "Purchase price of the San Juan (gold lions)");
             SpawnIsland = Config.Bind("Ship", "SpawnIsland", "WORLD", "Island node under _shifting world, or WORLD for direct coordinates (default: moored at Al'Nilem)");
             SpawnLocal = Config.Bind("Ship", "SpawnLocal", new Vector3(-49035.832f, -0.425f, -42965.609f), "Ship spawn coordinates (default: Al'Nilem pier)");
@@ -53,6 +53,7 @@ namespace SanJuanShip
         {
             if (__instance.name != "_shifting world" || !Plugin.Enabled.Value) return;
             ShipLoader.Build(__instance.transform);
+            if (ShipLoader.Boat) YawlLoader.Build(__instance.transform, ShipLoader.Boat);
         }
     }
 
@@ -64,7 +65,7 @@ namespace SanJuanShip
         {
             var f = AccessTools.Field(typeof(SaveLoadManager), "currentObjects");
             var arr = (SaveableObject[])f.GetValue(__instance);
-            int need = System.Math.Max(300, Plugin.ShipIndex.Value + 6);
+            int need = System.Math.Max(300, Plugin.ShipIndex.Value + 13);   // San Juan +0..+5, San Juanito +6..+12
             if (arr != null && arr.Length >= need) return;
             var n = new SaveableObject[need];
             if (arr != null) System.Array.Copy(arr, n, arr.Length);

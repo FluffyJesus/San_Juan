@@ -21,7 +21,7 @@ namespace SanJuanShip
         public static GameObject Boat;
         public static int PartCount;
         static readonly StringBuilder log = new StringBuilder();
-        static void L(string s) { log.AppendLine(s); }
+        internal static void L(string s) { log.AppendLine(s); }
 
         public static void Build(Transform world)
         {
@@ -52,6 +52,23 @@ namespace SanJuanShip
             { var rs = r.GetComponent<SaveableObject>(); if (rs) rs.sceneIndex = index + k++; }
             var an = Boat.transform.Find("anchor (san juan)");
             var asv = an ? an.GetComponent<SaveableObject>() : null; if (asv) asv.sceneIndex = index + 5;
+            // user 2026-12-05: the anchor can be hooked on the bulwark by the cathead (builder 'SJ anchor stowed'), the
+            // same mechanism as San Juanito's grapnel
+            var ast = Boat.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "SJ anchor stowed");
+            if (an && ast)
+            {
+                var st = an.gameObject.AddComponent<SJGrapnelStow>();
+                st.point = ast; st.hint = "hang on the cathead";
+                st.cable = Boat.GetComponentsInChildren<RopeControllerAnchor>(true).FirstOrDefault(c => c.name == "rope controller anchor");
+            }
+            else L("no 'SJ anchor stowed' point (re-run the layout menu, rebuild) - the anchor only hangs at the cathead");
+            // San Juanito's launch coil (child of the shipyard option): 'launched' lives in its vanilla extraSetting
+            var coil = Boat.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "SJ yawl launch coil");
+            if (coil)
+            {
+                var cs = coil.GetComponent<SaveableObject>(); if (cs) cs.sceneIndex = index + 12;
+                coil.gameObject.AddComponent<SJYawlCoil>();
+            }
             for (int i = 0; i <= 5; i++)
                 if (SaveLoadManager.instance != null && SaveLoadManager.instance.GetObject(index + i) != null)
                     L("WARNING: save slot " + (index + i) + " already used by " + SaveLoadManager.instance.GetObject(index + i).name);
@@ -75,9 +92,8 @@ namespace SanJuanShip
                 if (td.name == "WaistGrating") td.gameObject.AddComponent<SJGratingOutlineGuard>();
             }
             SetupOutlines(Boat.transform);
-            foreach (var t in Boat.GetComponentsInChildren<Transform>(true).Where(t => t.name == "SJ sheet att").ToList())
-                t.gameObject.AddComponent<SJSheetBlockSwitch>().Init(Boat.transform);
-            AttachCustomColors(Boat);
+            AttachCustomColors(Boat, new[] { "SJ_Static_hull_exterior" }, new[] { "SJ_Static_walnut" }, new[] { "Deckhouse" },
+                new[] { "MainMast", "MainMast_V", "MainMast_A", "ForeMast_R", "ForeMast_V", "MizzenMast", "Bowsprit", "MizzenOutrigger" });
 
             var islName = Plugin.SpawnIsland.Value;
             var isl = (string.IsNullOrEmpty(islName) || islName == "WORLD") ? null : world.Find(islName);
@@ -108,11 +124,6 @@ namespace SanJuanShip
                 walk.SetParent(walkCols.transform, false);
                 walk.localPosition = new Vector3(-650f, 0f, -200f); walk.localRotation = Quaternion.identity;
             }
-            // home poses (boat-local) of the anchor and the mooring coils: a save from an earlier (broken) build may have put
-            // them anywhere - SJHomeGuard brings them back once loading is over
-            var guard = Boat.AddComponent<SJHomeGuard>();
-            if (anchor) guard.Add(anchor, Boat.transform);
-            foreach (var r in Boat.GetComponentsInChildren<PickupableBoatMooringRope>(true)) guard.Add(r.transform, Boat.transform);
             Boat.AddComponent<SJDefaultSails>();
             // mooring at the spawn pier the vanilla way (as OldChronian does): the game's BoatMooringRopes.Start puts the
             // nearest coil on each of these bollards, and the coil's OnTriggerEnter moors it
@@ -179,7 +190,7 @@ namespace SanJuanShip
         }
 
         // ------------------------------------------------------------------ links
-        static void Links(Transform root, string json)
+        internal static void Links(Transform root, string json)
         {
             int ok = 0, miss = 0, ext = 0;
             var missing = new Dictionary<string, int>();
@@ -291,7 +302,7 @@ namespace SanJuanShip
         /// 'SJ flag point' transforms (builder, user's FLAGS markers): a copy of a live vanilla cloth flag hangs on each
         /// (Cloth cannot be rebuilt from the template; the dhow large's mast flags are the source)
 /// tags in a bundle are TagManager indices of the Unity project -> re-apply them by name (path = sibling indices)
-        static void Tags(Transform root, string text)
+        internal static void Tags(Transform root, string text)
         {
             int ok = 0, bad = 0;
             foreach (var line in text.Split('\n'))
@@ -305,7 +316,7 @@ namespace SanJuanShip
             L("tags: " + ok + " set, " + bad + " failed");
         }
 
-        static void Flags(Transform root)
+        internal static void Flags(Transform root)
         {
             var srcs = Resources.FindObjectsOfTypeAll<Cloth>().Where(c => c && c.gameObject.scene.IsValid() && c.name.StartsWith("flag") && !c.transform.IsChildOf(root)).ToList();
             var src = srcs.FirstOrDefault(c => c.transform.root && c.GetComponentInParent<Mast>() && c.transform.GetComponentInParent<Rigidbody>() && c.transform.GetComponentInParent<Rigidbody>().name.StartsWith("BOAT dhow large"))
@@ -323,7 +334,7 @@ namespace SanJuanShip
         }
 
         // ------------------------------------------------------------------ particles
-        static void Particles(Transform root)
+        internal static void Particles(Transform root)
         {
             var sources = Resources.FindObjectsOfTypeAll<ParticleSystem>().Where(p => p && p.gameObject.scene.IsValid() && !p.transform.IsChildOf(root)).ToList();
             int done = 0, off = 0;
@@ -351,7 +362,7 @@ namespace SanJuanShip
         /// Sailwind 0.41+ ShipyardUI requires BoatCustomColors on the boat root (missing it throws NullReferenceException
         /// in UpdatePaintColorButtons and breaks the shipyard cursor). Resolved via reflection so the same DLL also runs
         /// cleanly on Sailwind 0.40 where BoatCustomColors does not exist.
-        static void AttachCustomColors(GameObject boat)
+        internal static void AttachCustomColors(GameObject boat, string[] hulls, string[] trims, string[] roofs, string[] masts)
         {
             var ccType = Type.GetType("BoatCustomColors, Assembly-CSharp");
             if (ccType == null || boat.GetComponent(ccType) != null) return;
@@ -359,10 +370,10 @@ namespace SanJuanShip
             Func<string[], MeshRenderer[]> FindR = (names) =>
                 allR.Where(r => r && names.Contains(r.name) && r.sharedMaterial != null).ToArray();
 
-            var hullR = FindR(new[] { "SJ_Static_hull_exterior" });
-            var trimR = FindR(new[] { "SJ_Static_walnut" });
-            var roofR = FindR(new[] { "Deckhouse" });
-            var mastR = FindR(new[] { "MainMast", "MainMast_V", "MainMast_A", "ForeMast_R", "ForeMast_V", "MizzenMast", "Bowsprit", "MizzenOutrigger" });
+            var hullR = FindR(hulls);
+            var trimR = FindR(trims);
+            var roofR = FindR(roofs);
+            var mastR = FindR(masts);
 
             var cc = boat.AddComponent(ccType);
             Action<string, object> Set = (fn, val) => { var fi = ccType.GetField(fn, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance); if (fi != null) fi.SetValue(cc, val); };
@@ -379,8 +390,9 @@ namespace SanJuanShip
             if (mastR.Length > 0) Set("paintedMastMat", new Material(mastR[0].sharedMaterial));
         }
 
-        /// Forwards GoPointerButton hover/active outlines from invisible control nodes onto our actual visual meshes
-        /// (tiller + knob, windlass barrel + coil, and anchor).
+        /// The tiller is steered by the game's wheel control (an invisible capsule that GPButtonSteeringWheel rolls about
+        /// its own axis), so the tiller mesh cannot sit on it: its outline is forwarded to the tiller and knob.
+        /// The windlass and the anchor carry their own meshes (prefab), as vanilla buttons do.
         static void SetupOutlines(Transform boat)
         {
             var all = boat.GetComponentsInChildren<Transform>(true);
@@ -388,12 +400,6 @@ namespace SanJuanShip
             var tillerCtrl = Find("tiller control");
             if (tillerCtrl)
                 tillerCtrl.AddComponent<SJOutlineProxy>().Init(new[] { Find("Tiller"), Find("TillerKnob") }, true);
-            var winch = Find("anchor winch");
-            if (winch)
-                winch.AddComponent<SJOutlineProxy>().Init(new[] { Find("WindlassBarrel"), Find("WindlassCoil") }, false);
-            var anchor = Find("anchor (san juan)");
-            if (anchor)
-                anchor.AddComponent<SJOutlineProxy>().Init(new[] { Find("Anchor") }, false);
         }
     }
 
@@ -461,63 +467,44 @@ namespace SanJuanShip
         }
     }
 
-    /// Main mast A (aft): its lateen sheet block stands in one of two places - with the deckhouse or with the historic
-    /// companion (user). The mast's midRopeAtt is this empty; it follows the block of the active access option.
-    internal class SJSheetBlockSwitch : MonoBehaviour
-    {
-        Transform house, hist; GameObject houseOpt;
-        public void Init(Transform boat)
-        {
-            house = transform.parent.Find("sheet block house"); hist = transform.parent.Find("sheet block hist");
-            var o = boat.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "option Deckhouse");
-            houseOpt = o ? o.gameObject : null;
-            if (!house || !hist || !houseOpt) Plugin.Log.LogWarning("SJSheetBlockSwitch: missing " + (!house ? "house block " : "") + (!hist ? "hist block " : "") + (!houseOpt ? "option Deckhouse" : ""));
-        }
-        void LateUpdate()
-        {
-            if (!house || !hist) return;
-            bool h = !houseOpt || houseOpt.activeSelf;
-            if (house.gameObject.activeSelf != h) house.gameObject.SetActive(h);
-            if (hist.gameObject.activeSelf == h) hist.gameObject.SetActive(!h);
-            var a = (h ? house : hist).Find("att mainmast angle");
-            if (a) transform.position = a.position;
-        }
-    }
-
-    /// Installs San Juan's baked default sails (exact prefabs, heights, color, and scales from the user's setup)
-    /// when the ship is freshly spawned / unpurchased (i.e. no saved sails were loaded by SaveLoadManager).
+    /// San Juan's default sails, installed once right at spawn - like a vanilla prefab that comes with its sails.
+    /// A purchased ship's save then replaces them the vanilla way (SaveableBoatCustomization.LoadData removes all
+    /// sails and loads the saved ones); nothing is touched after that.
     internal class SJDefaultSails : MonoBehaviour
     {
         bool done;
-        float wait = 0.5f;
+        internal string who = "San Juan";
+        internal SaveSailData[] defaults = Defaults;
+        /// a save's customization loaded first: it owns the sails (vanilla LoadData) - no defaults on top
+        internal void SaveLoaded() { if (!done) { done = true; Plugin.Log.LogInfo(who + ": save loaded before the default sails - none added"); } }
+        /// user 2026-12-05: San Juanito's rig from the user's save (slot 266): small lateen on the mast + staysail on the forestay
+        internal static readonly SaveSailData[] YawlDefaults = new[]
+        {
+            new SaveSailData { prefabIndex = 2,  mastIndex = 0, installHeight = 2.6f, minAngle = -5f,  maxAngle = 89f, health = 100f, sailColor = 12, scaleY = 0.45f, scaleZ = 0.45f },         // 2 small lateen (mast)
+            new SaveSailData { prefabIndex = 41, mastIndex = 1, installHeight = 2.9f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 12, scaleY = 0.3010638f, scaleZ = 0.3010638f }, // 41 (forestay)
+        };
         static readonly SaveSailData[] Defaults = new[]
         {
             new SaveSailData { prefabIndex = 2,  mastIndex = 0,  installHeight = 12.0f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 17, scaleY = 2.05f, scaleZ = 2.05f }, // 2 SAIL A small lateen (main_R)
             new SaveSailData { prefabIndex = 63, mastIndex = 5,  installHeight = 10.9f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 17, scaleY = 0.95f, scaleZ = 0.95f }, // 63 SAIL A big lateen mizzen (mizzen)
             new SaveSailData { prefabIndex = 6,  mastIndex = 11, installHeight = 16.3f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 17, scaleY = 1.60f, scaleZ = 1.60f }, // 6 SAIL A jib small (Rig_Forestay1_R)
         };
-        void Update()
+        void Start() { Install(); }
+        // PrefabsDirectory.instance is set in its own Start; if that hasn't run yet, retry next frame (long before any save loads)
+        void Update() { if (!done) Install(); else enabled = false; }
+        void Install()
         {
-            if (done || GameState.currentlyLoading || GameState.justStarted) return;
-            if (PrefabsDirectory.instance == null || PrefabsDirectory.instance.sails == null) return;
-            wait -= Time.deltaTime; if (wait > 0f) return;
+            if (done || PrefabsDirectory.instance == null || PrefabsDirectory.instance.sails == null) return;
             done = true;
-            var so = GetComponent<SaveableObject>();
-            if (so != null && so.extraSetting) return; // purchased: its rig is the player's (even with no sails at all)
             var masts = GetComponentsInChildren<Mast>(true);
-            if (masts.Any(m => m.sails != null && m.sails.Count > 0)) return; // save already loaded custom sails
             int added = 0;
-            foreach (var sd in Defaults)
+            foreach (var sd in defaults)
             {
                 if (sd.prefabIndex < 0 || sd.prefabIndex >= PrefabsDirectory.instance.sails.Length) continue;
                 var m = masts.FirstOrDefault(x => x.orderIndex == sd.mastIndex);
-                if (m && m.gameObject.activeInHierarchy)
-                {
-                    m.LoadSail(sd);
-                    added++;
-                }
+                if (m && m.sails != null) { m.LoadSail(sd); added++; }
             }
-            Plugin.Log.LogInfo("San Juan: installed " + added + " default sails (small lateen, big lateen mizzen, small jib)");
+            Plugin.Log.LogInfo(who + ": " + added + " default sails at spawn");
         }
     }
 
@@ -527,6 +514,7 @@ namespace SanJuanShip
     {
         private static void Prefix(SaveableBoatCustomization __instance, SaveBoatCustomizationData data)
         {
+            var ds = __instance ? __instance.GetComponentInParent<SJDefaultSails>() : null; if (ds) ds.SaveLoaded();
             if (ShipLoader.Boat == null || __instance.gameObject != ShipLoader.Boat || data == null || data.partActiveOptions == null) return;
             // fewer saved parts = a save from before new parts were appended (e.g. Berth Steps): the game applies the
             // first N and the rest keep their defaults -> keep it; more parts than we have can't be matched -> drop
@@ -535,37 +523,6 @@ namespace SanJuanShip
                 Plugin.Log.LogWarning("SanJuan: saved part options (" + data.partActiveOptions.Count + ") do not match " + ShipLoader.PartCount + " parts - defaults used");
                 data.partActiveOptions = null;
             }
-        }
-    }
-
-    /// Prevents San Juan's own anchor / mooring ropes / internal triggers from triggering false bottom-scrape sounds on waves.
-    [HarmonyLib.HarmonyPatch(typeof(BoatImpactSounds))]
-    internal static class SJImpactSoundFilterPatch
-    {
-        static bool IsOwnPart(Collider c)
-        {
-            if (c == null || ShipLoader.Boat == null) return false;
-            var bt = ShipLoader.Boat.transform;
-            if (c.transform.IsChildOf(bt)) return true;
-            if (c.name == "anchor (san juan)" || c.GetComponentInParent<PickupableBoatMooringRope>() != null) return true;
-            return false;
-        }
-
-        [HarmonyLib.HarmonyPostfix]
-        [HarmonyLib.HarmonyPatch("IsScraping")]
-        static void PostfixScrape(BoatImpactSounds __instance, ref Collider __result)
-        {
-            if (__result == null || ShipLoader.Boat == null || !__instance.transform.IsChildOf(ShipLoader.Boat.transform)) return;
-            if (__result.isTrigger || IsOwnPart(__result)) __result = null;
-        }
-
-        [HarmonyLib.HarmonyPrefix]
-        [HarmonyLib.HarmonyPatch("Impact")]
-        static bool PrefixImpact(BoatImpactSounds __instance, Collision collision)
-        {
-            if (collision == null || ShipLoader.Boat == null || !__instance.transform.IsChildOf(ShipLoader.Boat.transform)) return true;
-            if (IsOwnPart(collision.collider)) return false;
-            return true;
         }
     }
 
@@ -667,51 +624,6 @@ namespace SanJuanShip
             transform.localRotation = straight;
             var h = GetComponent<HingeJoint>(); if (h) { var sp = h.spring; sp.targetPosition = 0f; h.spring = sp; }
             var rb = GetComponent<Rigidbody>(); if (rb) { rb.angularVelocity = Vector3.zero; rb.velocity = Vector3.zero; }
-        }
-    }
-
-    /// After the save has been applied: an anchor / mooring coil more than 40 m from its home on the boat goes home.
-    internal class SJHomeGuard : MonoBehaviour
-    {
-        readonly List<Transform> items = new List<Transform>(); readonly List<Vector3> homeP = new List<Vector3>(); readonly List<Quaternion> homeR = new List<Quaternion>();
-        float wait = 3f; bool done;
-        public void Add(Transform t, Transform boat)
-        {
-            items.Add(t); homeP.Add(boat.InverseTransformPoint(t.position)); homeR.Add(Quaternion.Inverse(boat.rotation) * t.rotation);
-            homeParent.Add(t.parent);
-        }
-        readonly List<Transform> homeParent = new List<Transform>();
-        void Update()
-        {
-            if (done || GameState.currentlyLoading) return;
-            wait -= Time.deltaTime; if (wait > 0) return;
-            done = true;
-            for (int i = 0; i < items.Count; i++)
-            {
-                var t = items[i]; if (!t) continue;
-                var home = transform.TransformPoint(homeP[i]);
-                // a dropped anchor legitimately lies up to its chain length (50 m) away: never touch a set anchor,
-                // and for a loose one only a distance no chain can reach means a broken save
-                var anc = t.GetComponent<Anchor>();
-                if (anc && anc.IsSet()) continue;
-                // a moored line lies at its bollard (MoorTo moves it there and parents it to the shifting world):
-                // pulling it aboard while the dock spring still holds the boat lost it altogether
-                var rope = t.GetComponent<PickupableBoatMooringRope>();
-                if (rope && rope.IsMoored()) continue;
-                float lim = anc ? 120f : 40f;
-                float d2 = (t.position - home).sqrMagnitude;
-                if (d2 < lim * lim) continue;
-                Plugin.Log.LogInfo("San Juan: " + t.name + " is " + Mathf.Sqrt(d2).ToString("0") + " m from its place on board (old save) - put back on board");
-                if (rope)
-                {
-                    // a line saved as moored hangs under the shifting world: back under its coil holder, unmoored
-                    if (homeParent[i] && t.parent != homeParent[i]) t.SetParent(homeParent[i], true);
-                    rope.ResetRopePos();
-                    var rso = t.GetComponent<SaveableObject>(); if (rso) rso.extraSetting = false;
-                }
-                else { t.position = home; t.rotation = transform.rotation * homeR[i]; }
-                var rb = t.GetComponent<Rigidbody>(); if (rb) { rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
-            }
         }
     }
 }
