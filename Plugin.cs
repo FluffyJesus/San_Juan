@@ -12,7 +12,7 @@ namespace SanJuanShip
     {
         public const string Guid = "sanjuan.ship";
         public const string Name = "SanJuanShip";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.2";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
         internal static string Dir => Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
@@ -25,13 +25,14 @@ namespace SanJuanShip
         internal static ConfigEntry<float> SpawnHeading;
         internal static ConfigEntry<float> SpawnRootY;
         internal static ConfigEntry<string> MoorFront, MoorBack;
+        internal static ConfigEntry<bool> TartessianSpawn;
 
         private void Awake()
         {
             Log = Logger;
             Instance = this;
             Enabled = Config.Bind("Ship", "Enabled", true, "Enable the San Juan ship mod");
-            ShipIndex = Config.Bind("Ship", "SceneIndex", 260, "Save slot of the San Juan; mooring ropes use +1..+4, the anchor +5; San Juanito (its boat) +6, grapnel +7, ropes +8..+11, launch coil +12");
+            ShipIndex = Config.Bind("Ship", "SceneIndex", 260, "Save slot of the San Juan; mooring ropes use +1..+4, the anchor +5; San Juanito (its boat) +6, its ropes +7..+10, grapnel +11, launch coil +12");
             ShipPrice = Config.Bind("Ship", "Price", 100, "Purchase price of the San Juan (gold lions)");
             SpawnIsland = Config.Bind("Ship", "SpawnIsland", "WORLD", "Island node under _shifting world, or WORLD for direct coordinates (default: moored at Al'Nilem)");
             SpawnLocal = Config.Bind("Ship", "SpawnLocal", new Vector3(-49035.832f, -0.425f, -42965.609f), "Ship spawn coordinates (default: Al'Nilem pier)");
@@ -41,6 +42,8 @@ namespace SanJuanShip
                 "Bow bollard at the spawn place, path under _shifting world (default: Al'Nilem pier); empty = none. Goes to the game's BoatMooringRopes.mooringFront");
             MoorBack = Config.Bind("Ship", "MoorBack", "island 2 A (AlNilem)/dock_mooring",
                 "Stern bollard at the spawn place, path under _shifting world (default: Al'Nilem pier); empty = none. Goes to BoatMooringRopes.mooringBack");
+            TartessianSpawn = Config.Bind("Ship", "TartessianSpawn", true,
+                "When The Tartessian Isles mod is installed, spawn and moor the unpurchased San Juan at Puerto Monteblanco instead of Al'Nilem");
             Harmony.CreateAndPatchAll(typeof(Plugin).Assembly, Guid);
             Log.LogInfo(Name + " " + Version + " loaded");
         }
@@ -53,8 +56,7 @@ namespace SanJuanShip
         {
             if (__instance.name != "_shifting world" || !Plugin.Enabled.Value) return;
             ShipLoader.Build(__instance.transform);
-            if (ShipLoader.Boat) YawlLoader.Build(__instance.transform, ShipLoader.Boat);
-        }
+            if (ShipLoader.Boat) YawlLoader.Build(__instance.transform, ShipLoader.Boat);        }
     }
 
     /// Expands SaveLoadManager.currentObjects so save slot 260..265 fits cleanly alongside other ship mods.

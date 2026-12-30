@@ -20,6 +20,7 @@ namespace SanJuanShip
     {
         public static GameObject Boat;
         public static int PartCount;
+        internal static float BetterDragRudderScale = 1f;
         static readonly StringBuilder log = new StringBuilder();
         internal static void L(string s) { log.AppendLine(s); }
 
@@ -79,13 +80,20 @@ namespace SanJuanShip
 
             if (tagsTa) Tags(Boat.transform, tagsTa.text); else L("NO SANJUAN_tags.txt in the bundle - tags will be wrong (rebuild the ship prefab)");
             if (linksTa) Links(Boat.transform, linksTa.text);
+            FixBundleShaders(Boat.transform);
             // every font's material is called 'Font Material' -> the name lookup could take another font's atlas (garbled
             // purchase text): a TextMesh renders with its OWN font's material
             foreach (var tm in Boat.GetComponentsInChildren<TextMesh>(true))
                 if (tm.font) { var r = tm.GetComponent<MeshRenderer>(); if (r) r.sharedMaterial = tm.font.material; }
             Particles(Boat.transform);
             Flags(Boat.transform);
-            foreach (var rd in Boat.GetComponentsInChildren<Rudder>(true)) rd.gameObject.AddComponent<SJRudderReset>();
+            foreach (var rd in Boat.GetComponentsInChildren<Rudder>(true))
+            {
+                rd.gameObject.AddComponent<SJRudderReset>();
+                rd.gameObject.AddComponent<SJBigRudderPower>();
+            }
+            foreach (var h in Boat.GetComponentsInChildren<BoatHorizon>(true))
+                if (h.sails == null || h.sails.Any(s => s == null)) h.sails = new HingeJoint[0];
             foreach (var td in Boat.GetComponentsInChildren<GPButtonTrapdoor>(true))
             {
                 td.gameObject.AddComponent<SJTrapdoorWalkSync>();
@@ -95,10 +103,18 @@ namespace SanJuanShip
             AttachCustomColors(Boat, new[] { "SJ_Static_hull_exterior" }, new[] { "SJ_Static_walnut" }, new[] { "Deckhouse" },
                 new[] { "MainMast", "MainMast_V", "MainMast_A", "ForeMast_R", "ForeMast_V", "MizzenMast", "Bowsprit", "MizzenOutrigger" });
 
+            // Soft-dependency integration with The Tartessian Isles: spawn unpurchased San Juan at Puerto Monteblanco
+            bool useTartessian = Plugin.TartessianSpawn.Value && HasTartessianIsles();
             var islName = Plugin.SpawnIsland.Value;
             var isl = (string.IsNullOrEmpty(islName) || islName == "WORLD") ? null : world.Find(islName);
             Vector3 pos; Quaternion rot;
-            if (islName == "WORLD")
+            if (useTartessian)
+            {
+                pos = world.position + TartessianPos;
+                rot = Quaternion.Euler(0f, TartessianHeading, 0f);
+                L("spawn: The Tartessian Isles (Puerto Monteblanco) pos " + TartessianPos + " heading " + TartessianHeading);
+            }
+            else if (islName == "WORLD")
             {
                 pos = world.position + Plugin.SpawnLocal.Value;
                 rot = Quaternion.Euler(0f, Plugin.SpawnHeading.Value, 0f);
@@ -122,7 +138,8 @@ namespace SanJuanShip
             if (walk && walkCols)
             {
                 walk.SetParent(walkCols.transform, false);
-                walk.localPosition = new Vector3(-650f, 0f, -200f); walk.localRotation = Quaternion.identity;
+                // next on AoE's line (Santa Maria -450, Asturias -550, Cagafuego -650 = our old place)
+                walk.localPosition = new Vector3(-750f, 0f, -200f); walk.localRotation = Quaternion.identity;
             }
             Boat.AddComponent<SJDefaultSails>();
             // mooring at the spawn pier the vanilla way (as OldChronian does): the game's BoatMooringRopes.Start puts the
@@ -130,21 +147,125 @@ namespace SanJuanShip
             var bmr = Boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (bmr)
             {
-                Func<string, Transform> Bollard = p =>
+                if (useTartessian)
                 {
-                    if (string.IsNullOrEmpty(p) || p.Trim().Length == 0) return null;
-                    var b = world.Find(p.Trim());
-                    if (!b || !b.GetComponent<GPButtonDockMooring>()) Plugin.Log.LogWarning("San Juan: mooring bollard '" + p + "' not found under " + world.name);
-                    return b && b.GetComponent<GPButtonDockMooring>() ? b : null;
-                };
-                bmr.mooringFront = Bollard(Plugin.MoorFront.Value);
-                bmr.mooringBack = Bollard(Plugin.MoorBack.Value);
+                    // Puerto Monteblanco is built after FloatingOriginManager.Start Prefix: moor once the island bollards exist
+                    bmr.mooringFront = null;
+                    bmr.mooringBack = null;
+                    Plugin.Instance.StartCoroutine(MoorAtTartessian(world, bmr, so));
+                }
+                else
+                {
+                    Func<string, Transform> Bollard = p =>
+                    {
+                        if (string.IsNullOrEmpty(p) || p.Trim().Length == 0) return null;
+                        var b = world.Find(p.Trim());
+                        if (!b || !b.GetComponent<GPButtonDockMooring>()) Plugin.Log.LogWarning("San Juan: mooring bollard '" + p + "' not found under " + world.name);
+                        return b && b.GetComponent<GPButtonDockMooring>() ? b : null;
+                    };
+                    bmr.mooringFront = Bollard(Plugin.MoorFront.Value);
+                    bmr.mooringBack = Bollard(Plugin.MoorBack.Value);
+                }
             }
             else Plugin.Log.LogWarning("San Juan: no BoatMooringRopes on the prefab - no mooring at spawn");
+            var keel = Boat.GetComponent<BoatKeel>();
+            if (keel) keel.centerOfMass = new Vector3(0f, -0.75f, 0.75f);
+            const float bdBuoyancy = 0.135f, bdMass = 1.80f, bdForm = 0.20f;
+            BetterDragRudderScale = RegisterBetterDrag(Boat.name, bdBuoyancy, bdForm, bdMass) ? bdMass : 1f;
             Boat.transform.SetParent(world, true);
             if (anchor) anchor.SetParent(world, true);
             UnityEngine.Object.Destroy(hold);
             Plugin.Log.LogInfo("San Juan spawned at " + pos);
+        }
+
+        // ------------------------------------------------------------------ The Tartessian Isles soft patch
+        static readonly Vector3 TartessianPos = new Vector3(-55806.812f, -0.45f, 2726.457f);
+        const float TartessianHeading = 180.03f;
+        static readonly Vector3 TartessianBowBollard = new Vector3(-55802.449f, 2.168f, 2705.802f);
+        static readonly Vector3 TartessianSternBollard = new Vector3(-55801.078f, 2.168f, 2743.800f);
+
+        static bool HasTartessianIsles()
+        {
+            return Type.GetType("TheTartessianIsles.Framework.TartessianIslandManager, TheTartessianIsles") != null;
+        }
+
+        static IEnumerator MoorAtTartessian(Transform world, BoatMooringRopes bmr, SaveableObject boatSave)
+        {
+            float deadline = Time.realtimeSinceStartup + 60f;
+            Transform island = null;
+            GPButtonDockMooring[] bollards = null;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                if (!world || !bmr || !boatSave) yield break;
+                if (boatSave.extraSetting) yield break;   // already purchased (loaded from a save): never touch
+                if (!island) island = world.Find("tartessian puerto_monteblanco");
+                if (island && bmr.ropes != null && bmr.ropes.Length > 0 && bmr.ropes[0] != null)
+                {
+                    bollards = island.GetComponentsInChildren<GPButtonDockMooring>(true);
+                    if (bollards != null && bollards.Length >= 2) break;
+                }
+                yield return null;
+            }
+            if (bollards == null || bollards.Length < 2 || !bmr || !boatSave || boatSave.extraSetting)
+            {
+                Plugin.Log.LogWarning("San Juan: Tartessian mooring timed out or skipped (island=" + (island != null) + ", bollards=" + (bollards != null ? bollards.Length : 0) + ")");
+                yield break;
+            }
+            // wait 2 frames so MooringBuilder & BoatMooringRopes finish initializing springs
+            yield return null;
+            yield return null;
+            if (!bmr || !boatSave || boatSave.extraSetting || bmr.AnyRopeMoored()) yield break;
+
+            Func<Vector3, GPButtonDockMooring> NearestXZ = targetReal =>
+            {
+                Vector3 wp = Boat.transform.position + (targetReal - TartessianPos);
+                GPButtonDockMooring best = null; float bestD = 20f * 20f;
+                foreach (var b in bollards)
+                {
+                    if (!b || !b.spring) continue;
+                    float dx = b.transform.position.x - wp.x;
+                    float dz = b.transform.position.z - wp.z;
+                    float d = dx * dx + dz * dz;
+                    if (d < bestD) { bestD = d; best = b; }
+                }
+                return best;
+            };
+            var front = NearestXZ(TartessianBowBollard);
+            var back = NearestXZ(TartessianSternBollard);
+            if (!front && !back)
+            {
+                Plugin.Log.LogWarning("San Juan: Tartessian bollards not found near Puerto Monteblanco pier (total=" + bollards.Length + ")");
+                yield break;
+            }
+            bmr.mooringFront = front ? front.transform : null;
+            bmr.mooringBack = back ? back.transform : null;
+
+            // Moor immediately (identical to vanilla BoatMooringRopes.Start before IslandHorizon lowers distant islands):
+            // place the coil at sea-level Y under Refs.shiftingWorld; when the player approaches, IslandHorizon raises the
+            // bollard back up to sea-level Y and PickupableBoatMooringRope.Update recalculates maxDistance on wake-up.
+            Action<GPButtonDockMooring, float> Moor = (bollard, seaLevelY) =>
+            {
+                if (!bollard || !bollard.spring) return;
+                PickupableBoatMooringRope bestRope = null; float bestD = float.MaxValue;
+                foreach (var r in bmr.ropes)
+                {
+                    if (!r || r.IsMoored()) continue;
+                    float dx = r.transform.position.x - bollard.transform.position.x;
+                    float dz = r.transform.position.z - bollard.transform.position.z;
+                    float d = dx * dx + dz * dz;
+                    if (d < bestD) { bestD = d; bestRope = r; }
+                }
+                if (!bestRope) return;
+                bestRope.MoorTo(bollard);
+                var p = bollard.transform.position;
+                bestRope.transform.position = new Vector3(p.x, seaLevelY, p.z);
+                float sqrD = (bestRope.transform.position - Boat.transform.position).sqrMagnitude;
+                bestRope.currentRopeLengthSquared = sqrD;
+                bollard.spring.maxDistance = Mathf.Sqrt(sqrD);
+            };
+            Moor(front, TartessianBowBollard.y);
+            Moor(back, TartessianSternBollard.y);
+            Plugin.Log.LogInfo("San Juan: moored at Puerto Monteblanco (front=" + (front ? front.name : "none") + ", back=" + (back ? back.name : "none") + ")");
         }
 
         // ------------------------------------------------------------------ game assets by name
@@ -316,6 +437,41 @@ namespace SanJuanShip
             L("tags: " + ok + " set, " + bad + " failed");
         }
 
+        /// Replaces AssetBundle-compiled Standard shaders with Sailwind's runtime Standard shader
+        /// so fog variants (FOG_LINEAR/EXP/EXP2) and game lighting/depth passes match vanilla ships.
+        internal static void FixBundleShaders(Transform root)
+        {
+            Shader std = Shader.Find("Standard");
+            if (std == null)
+            {
+                foreach (var s in Resources.FindObjectsOfTypeAll<Shader>())
+                    if (s && s.name == "Standard") { std = s; break; }
+            }
+            if (std == null) { L("FixBundleShaders: runtime Standard shader not found"); return; }
+
+            var seen = new HashSet<Material>();
+            int fixedCount = 0;
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!r) continue;
+                var mats = r.sharedMaterials;
+                if (mats == null) continue;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null || !seen.Add(m)) continue;
+                    if (m.shader != null && m.shader.name == "Standard" && m.shader != std)
+                    {
+                        int rq = m.renderQueue;
+                        m.shader = std;
+                        m.renderQueue = rq;
+                        fixedCount++;
+                    }
+                }
+            }
+            L("FixBundleShaders: reassigned runtime Standard shader on " + fixedCount + " materials");
+        }
+
         internal static void Flags(Transform root)
         {
             var srcs = Resources.FindObjectsOfTypeAll<Cloth>().Where(c => c && c.gameObject.scene.IsValid() && c.name.StartsWith("flag") && !c.transform.IsChildOf(root)).ToList();
@@ -359,6 +515,35 @@ namespace SanJuanShip
             L("particles: " + done + " nodes from the game's boats, " + off + " without a source (switched off)");
         }
 
+        /// Soft-dependency integration with BetterDrag (com.AugSphere.BetterDrag): registers per-ship
+        /// BuoyancyMultiplier / MassMultiplier / FormFactor via ShipDragConfigManager.SetCustomPerformance before
+        /// BoatProbes.Start runs. Returns true if BetterDrag is installed and accepted the config.
+        internal static bool RegisterBetterDrag(string shipName, float buoyancyMult, float formFactor, float massMult)
+        {
+            try
+            {
+                var mgrType = Type.GetType("BetterDrag.ShipConfiguration.ShipDragConfigManager, BetterDrag");
+                var dataType = Type.GetType("BetterDrag.ShipConfiguration.ShipDragPerformanceData, BetterDrag");
+                if (mgrType == null || dataType == null) return false;
+                var setMethod = mgrType.GetMethod("SetCustomPerformance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (setMethod == null) return false;
+                // ctor(float? formFactor, float? buoyancyMultiplier, float? viscousDragMultiplier,
+                //      float? waveMakingDragMultiplier, float? lengthMultiplier, float? massMultiplier,
+                //      DragForceFunction calculateViscousDragForce, DragForceFunction calculateWaveMakingDragForce)
+                var ctor = dataType.GetConstructors().FirstOrDefault(c => c.GetParameters().Length == 8);
+                if (ctor == null) return false;
+                object data = ctor.Invoke(new object[] { (float?)formFactor, (float?)buoyancyMult, null, null, null, (float?)massMult, null, null });
+                setMethod.Invoke(null, new object[] { shipName, data });
+                Plugin.Log.LogInfo("BetterDrag soft patch: " + shipName + " -> BuoyancyMultiplier=" + buoyancyMult.ToString("F3") + ", MassMultiplier=" + massMult.ToString("F2") + ", FormFactor=" + formFactor.ToString("F2"));
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("BetterDrag soft patch skipped for " + shipName + ": " + e.Message);
+                return false;
+            }
+        }
+
         /// Sailwind 0.41+ ShipyardUI requires BoatCustomColors on the boat root (missing it throws NullReferenceException
         /// in UpdatePaintColorButtons and breaks the shipyard cursor). Resolved via reflection so the same DLL also runs
         /// cleanly on Sailwind 0.40 where BoatCustomColors does not exist.
@@ -400,11 +585,26 @@ namespace SanJuanShip
             var tillerCtrl = Find("tiller control");
             if (tillerCtrl)
                 tillerCtrl.AddComponent<SJOutlineProxy>().Init(new[] { Find("Tiller"), Find("TillerKnob") }, true);
+            // v1.1.2 (Harun backport): hull push trigger outline proxy + clear null sharedMaterials to prevent OutlineEffect NRE
+            var pushCtrl = Find("hull (push trigger)");
+            if (pushCtrl)
+            {
+                pushCtrl.layer = 0;
+                var mr = pushCtrl.GetComponent<MeshRenderer>();
+                if (mr) mr.sharedMaterials = new Material[0];
+                foreach (var oldOl in pushCtrl.GetComponents<cakeslice.Outline>()) UnityEngine.Object.DestroyImmediate(oldOl);
+                pushCtrl.AddComponent<SJOutlineProxy>().Init(new[] {
+                    Find("SJ_Static_hull_exterior"), Find("SJ_Static_walnut"), Find("SJ_Static_keel_dark"),
+                    Find("Deckhouse"), Find("DeckhouseTrim")
+                }, false);
+            }
         }
     }
 
     /// Mirrors a GoPointerButton's cakeslice.Outline state onto one or more real visual MeshRenderers.
-    /// When trackCenter is true (tiller), also keeps the button's world position centered on the live visual mesh.
+    /// When trackCenter is true (tiller), also keeps the button's world position AND rotation synced with the live
+    /// visual tiller mesh so the hitbox remains accurate even at wide rudder angles.
+    [DefaultExecutionOrder(500)]
     internal class SJOutlineProxy : MonoBehaviour
     {
         static readonly FieldInfo OutlineField = typeof(GoPointerButton).GetField("outline", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -412,6 +612,8 @@ namespace SanJuanShip
         cakeslice.Outline src;
         readonly List<cakeslice.Outline> targets = new List<cakeslice.Outline>();
         Renderer trackRenderer;
+        Quaternion trackRelRot;
+        bool trackRotReady;
         bool trackCenter;
         bool inited;
 
@@ -424,7 +626,12 @@ namespace SanJuanShip
                 if (!go) continue;
                 var mr = go.GetComponent<MeshRenderer>();
                 if (!mr) continue;
-                if (trackRenderer == null) trackRenderer = mr;
+                if (trackRenderer == null)
+                {
+                    trackRenderer = mr;
+                    trackRelRot = Quaternion.Inverse(mr.transform.rotation) * transform.rotation;
+                    trackRotReady = true;
+                }
                 var ol = go.GetComponent<cakeslice.Outline>() ?? go.AddComponent<cakeslice.Outline>();
                 ol.enabled = false;
                 targets.Add(ol);
@@ -434,7 +641,10 @@ namespace SanJuanShip
         void LateUpdate()
         {
             if (trackCenter && trackRenderer)
+            {
                 transform.position = trackRenderer.bounds.center;
+                if (trackRotReady) transform.rotation = trackRenderer.transform.rotation * trackRelRot;
+            }
             if (!inited && targets.Count > 0)
             {
                 btn = GetComponent<GoPointerButton>();
@@ -461,8 +671,9 @@ namespace SanJuanShip
             {
                 var o = targets[i];
                 if (!o) continue;
+                bool want = on && o.gameObject.activeInHierarchy;
                 if (o.color != col) o.color = col;
-                if (o.enabled != on) o.enabled = on;
+                if (o.enabled != want) o.enabled = want;
             }
         }
     }
@@ -477,10 +688,10 @@ namespace SanJuanShip
         internal SaveSailData[] defaults = Defaults;
         /// a save's customization loaded first: it owns the sails (vanilla LoadData) - no defaults on top
         internal void SaveLoaded() { if (!done) { done = true; Plugin.Log.LogInfo(who + ": save loaded before the default sails - none added"); } }
-        /// user 2026-12-05: San Juanito's rig from the user's save (slot 266): small lateen on the mast + staysail on the forestay
+        /// user 2026-12-05: San Juanito's rig (v1.1.2: minAngle -89 so the lateen swings cleanly on both tacks)
         internal static readonly SaveSailData[] YawlDefaults = new[]
         {
-            new SaveSailData { prefabIndex = 2,  mastIndex = 0, installHeight = 2.6f, minAngle = -5f,  maxAngle = 89f, health = 100f, sailColor = 12, scaleY = 0.45f, scaleZ = 0.45f },         // 2 small lateen (mast)
+            new SaveSailData { prefabIndex = 2,  mastIndex = 0, installHeight = 2.6f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 12, scaleY = 0.45f, scaleZ = 0.45f },         // 2 small lateen (mast)
             new SaveSailData { prefabIndex = 41, mastIndex = 1, installHeight = 2.9f, minAngle = -89f, maxAngle = 89f, health = 100f, sailColor = 12, scaleY = 0.3010638f, scaleZ = 0.3010638f }, // 41 (forestay)
         };
         static readonly SaveSailData[] Defaults = new[]
@@ -523,6 +734,133 @@ namespace SanJuanShip
                 Plugin.Log.LogWarning("SanJuan: saved part options (" + data.partActiveOptions.Count + ") do not match " + ShipLoader.PartCount + " parts - defaults used");
                 data.partActiveOptions = null;
             }
+        }
+
+        private static void Postfix(SaveableBoatCustomization __instance)
+        {
+            if (ShipLoader.Boat == null || !__instance || __instance.gameObject != ShipLoader.Boat) return;
+            // v1.1.2 (Harun backport): re-run UpdateControllerAttachments after all sails are positioned so multi-sail
+            // masts never shuffle winches on reload (especially with Shipyard Expansion)
+            var masts = __instance.GetComponentsInChildren<Mast>(true)
+                .Where(m => m && m.sails != null && m.sails.Count > 1)
+                .OrderBy(m => m.transform.position.y);
+            foreach (var m in masts) m.UpdateControllerAttachments();
+        }
+    }
+
+    /// v1.1.2 (Harun backport): deterministic sail ordering on San Juan's masts (sorts by GetCurrentInstallHeight
+    /// instead of raw transform.position.y which is unpositioned during Mast.LoadSail).
+    [HarmonyLib.HarmonyPatch(typeof(Mast), "UpdateSailOrder")]
+    internal static class SJMastSailOrderPatch
+    {
+        static bool Prefix(Mast __instance)
+        {
+            if (!__instance || !ShipLoader.Boat || !__instance.transform.IsChildOf(ShipLoader.Boat.transform)) return true;
+            if (__instance.sails == null || __instance.sails.Count <= 1) return true;
+            __instance.sails.RemoveAll(s => s == null);
+            __instance.sails.Sort((a, b) =>
+            {
+                var sa = a.GetComponent<Sail>(); var sb = b.GetComponent<Sail>();
+                if (!sa || !sb) return 0;
+                int c = sa.GetCurrentInstallHeight().CompareTo(sb.GetCurrentInstallHeight());
+                if (c != 0) return c;
+                c = sa.squareSail.CompareTo(sb.squareSail);
+                if (c != 0) return c;
+                c = sa.prefabIndex.CompareTo(sb.prefabIndex);
+                if (c != 0) return c;
+                return string.CompareOrdinal(a.name, b.name);
+            });
+            for (int i = 0; i < __instance.sails.Count; i++)
+            {
+                var sl = __instance.sails[i].GetComponent<Sail>();
+                if (sl) sl.mastOrder = i;
+            }
+            return false;
+        }
+    }
+
+    /// v1.1.2 (Harun backport): LookUI puts "push" at button.transform.position (near the keel underwater).
+    /// Place the prompt in front of the camera for our ships' GPButtonBoatPushCol, like vanilla DockPushCol.
+    [HarmonyLib.HarmonyPatch(typeof(LookUI), "ShowLookText")]
+    internal static class SJPushLookUIPatch
+    {
+        static void Postfix(LookUI __instance, GoPointerButton button)
+        {
+            if (!(button is GPButtonBoatPushCol)) return;
+            bool ours = (ShipLoader.Boat && button.transform.IsChildOf(ShipLoader.Boat.transform))
+                     || (YawlLoader.Yawl && button.transform.IsChildOf(YawlLoader.Yawl.transform));
+            if (!ours || !Camera.main) return;
+            var cam = Camera.main.transform;
+            __instance.transform.position = cam.position + cam.forward * 1.15f + Vector3.down * 0.15f;
+            __instance.transform.LookAt(cam);
+        }
+    }
+
+    /// v1.1.2: Prevents false swimming-disembark when jumping directly into San Juan's cargo hold (below sea level):
+    /// if PlayerEmbarkerNew has embarked == true on our boat and observerMirror is physically inside our embark_col
+    /// collider, restore currentSmallCol before PlayerEmbarkerNew.FixedUpdate checks observerSwimming.
+    [HarmonyLib.HarmonyPatch(typeof(PlayerEmbarkerNew), "FixedUpdate")]
+    internal static class SJHoldEmbarkGuard
+    {
+        static readonly FieldInfo EmbarkedField = typeof(PlayerEmbarkerNew).GetField("embarked", BindingFlags.Instance | BindingFlags.NonPublic);
+        static readonly FieldInfo SmallColField = typeof(PlayerEmbarkerNew).GetField("currentSmallCol", BindingFlags.Instance | BindingFlags.NonPublic);
+        static Collider sjEmbark, yawlEmbark;
+
+        static void Prefix(PlayerEmbarkerNew __instance)
+        {
+            if (!__instance || GameState.currentBoat == null || Refs.observerMirror == null) return;
+            if (EmbarkedField == null || SmallColField == null) return;
+            if (!(bool)EmbarkedField.GetValue(__instance)) return;
+            if (SmallColField.GetValue(__instance) != null) return;
+
+            Collider target = null;
+            if (ShipLoader.Boat && GameState.currentBoat.parent == ShipLoader.Boat.transform)
+            {
+                if (!sjEmbark) { var t = GameState.currentBoat.Find("embark_col"); if (t) sjEmbark = t.GetComponent<Collider>(); }
+                target = sjEmbark;
+            }
+            else if (YawlLoader.Yawl && GameState.currentBoat.parent == YawlLoader.Yawl.transform)
+            {
+                if (!yawlEmbark) { var t = GameState.currentBoat.Find("embark_col"); if (t) yawlEmbark = t.GetComponent<Collider>(); }
+                target = yawlEmbark;
+            }
+            if (!target || !target.enabled || !target.gameObject.activeInHierarchy) return;
+            Vector3 pos = Refs.observerMirror.transform.position;
+            if ((target.ClosestPoint(pos) - pos).sqrMagnitude < 0.0025f)
+                SmallColField.SetValue(__instance, target);
+        }
+    }
+
+    /// v1.1.2: Scales San Juan's Rudder.rudderPower (+45% turning authority) when the Big Rudder shipyard option is active.
+    internal class SJBigRudderPower : MonoBehaviour
+    {
+        const float BigMult = 1.45f;
+        Rudder rud;
+        Transform bigVisual;
+        float basePower;
+        bool lastBig;
+
+        void Start()
+        {
+            rud = GetComponent<Rudder>();
+            if (!rud) { enabled = false; return; }
+            basePower = rud.rudderPower;
+            if (rud.rudderGraphicsFix) bigVisual = rud.rudderGraphicsFix.Find("Rudder_Big");
+            if (!bigVisual) { enabled = false; return; }
+            Apply(bigVisual.gameObject.activeInHierarchy);
+        }
+
+        void LateUpdate()
+        {
+            if (!bigVisual || !rud) return;
+            bool isBig = bigVisual.gameObject.activeInHierarchy;
+            if (isBig != lastBig) Apply(isBig);
+        }
+
+        void Apply(bool isBig)
+        {
+            lastBig = isBig;
+            rud.rudderPower = basePower * ShipLoader.BetterDragRudderScale * (isBig ? BigMult : 1f);
         }
     }
 

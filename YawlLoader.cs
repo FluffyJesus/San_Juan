@@ -10,7 +10,7 @@ namespace SanJuanShip
     /// Juan's deck: the deck shows the stowed model (San Juan's shipyard option 'San Juanito'). The launch coil of that
     /// option (SJYawlCoil) launches it at the launch point and takes it back aboard. 'Launched' is kept the vanilla way:
     /// in the coil's SaveableObject.extraSetting (slot ship+12, position not loaded).
-    /// Slots: boat ship+6, grapnel +7, mooring ropes +8..+11.
+    /// Slots: boat ship+6, mooring ropes +7..+10, grapnel +11 (vanilla: ropes boat+1..+4, anchor +5).
     internal static class YawlLoader
     {
         public static GameObject Yawl;
@@ -69,21 +69,38 @@ namespace SanJuanShip
             var so = Yawl.GetComponent<SaveableObject>(); so.sceneIndex = index;
             so.extraSetting = true;   // owned with San Juan: 'purchased' (vanilla flag) - saves, loads, winches work
             anchor = Yawl.transform.Find("anchor (san juanito)");
-            var asv = anchor ? anchor.GetComponent<SaveableObject>() : null; if (asv) asv.sceneIndex = index + 1;
-            int k = 2;
+            // vanilla layout (like San Juan): ropes boat+1..+4 - MooringSet.Awake sets them so anyway - anchor +5
+            var asv = anchor ? anchor.GetComponent<SaveableObject>() : null; if (asv) asv.sceneIndex = index + 5;
+            int k = 1;
             foreach (var r in Yawl.GetComponentsInChildren<PickupableBoatMooringRope>(true))
             { var rs = r.GetComponent<SaveableObject>(); if (rs) rs.sceneIndex = index + k++; }
             var pb = Yawl.GetComponent<PurchasableBoat>(); if (pb) pb.price = 0;
 
             if (tagsTa) ShipLoader.Tags(Yawl.transform, tagsTa.text); else L("no YAWL_tags.txt in the bundle");
             if (linksTa) ShipLoader.Links(Yawl.transform, linksTa.text); else L("no YAWL_links.json in the bundle");
+            ShipLoader.FixBundleShaders(Yawl.transform);
             ShipLoader.Particles(Yawl.transform);
             ShipLoader.Flags(Yawl.transform);   // the tiny masthead flag (builder 'SJ flag point')
             foreach (var rd in Yawl.GetComponentsInChildren<Rudder>(true)) rd.gameObject.AddComponent<SJRudderReset>();
+            foreach (var h in Yawl.GetComponentsInChildren<BoatHorizon>(true))
+                if (h.sails == null || h.sails.Any(s => s == null)) h.sails = new HingeJoint[0];
             var yall = Yawl.GetComponentsInChildren<Transform>(true);
             var tc = yall.FirstOrDefault(t => t.name == "tiller control");
             var tl = yall.FirstOrDefault(t => t.name == "Yawl_Tiller");
             if (tc && tl) tc.gameObject.AddComponent<SJOutlineProxy>().Init(new[] { tl.gameObject }, true);
+            // v1.1.2 (Harun backport): clear null sharedMaterials on yawl push trigger + forward outline to exterior hull
+            var ypush = yall.FirstOrDefault(t => t.name == "hull (push trigger)");
+            if (ypush)
+            {
+                ypush.gameObject.layer = 0;
+                var mr = ypush.GetComponent<MeshRenderer>();
+                if (mr) mr.sharedMaterials = new Material[0];
+                foreach (var oldOl in ypush.GetComponents<cakeslice.Outline>()) UnityEngine.Object.DestroyImmediate(oldOl);
+                var yh = yall.FirstOrDefault(t => t.name == "Yawl_Hull");
+                var yt = yall.FirstOrDefault(t => t.name == "Yawl_Trim");
+                var yb = yall.FirstOrDefault(t => t.name == "Yawl_Backbone");
+                ypush.gameObject.AddComponent<SJOutlineProxy>().Init(new[] { yh ? yh.gameObject : null, yt ? yt.gameObject : null, yb ? yb.gameObject : null }, false);
+            }
             var yds = Yawl.AddComponent<SJDefaultSails>(); yds.who = "San Juanito"; yds.defaults = SJDefaultSails.YawlDefaults;
             if (!SJRowing.Attach(Yawl)) L("no oar pivots 'SJ oar pivot P/S' (rebuild YAWL.prefab) - no rowing");
             ShipLoader.AttachCustomColors(Yawl, new[] { "Yawl_Hull" }, new[] { "Yawl_Trim" }, new string[0], new[] { "Yawl_Mast" });
@@ -96,7 +113,7 @@ namespace SanJuanShip
             }
             else L("no 'SJ grapnel stowed' point (rebuild YAWL.prefab) - the grapnel only hangs at the rope exit");
 
-            // pose at the launch point (still inactive), walk twin under 'walk cols' (own place, San Juan's is -200)
+            // pose at the launch point (still inactive), walk twin under 'walk cols' (own place, San Juan's is (-750, 0, -200))
             Yawl.transform.position = launchPoint.position; Yawl.transform.rotation = launchPoint.rotation;
             if (anchor) { anchorLocalPos = Yawl.transform.InverseTransformPoint(anchor.position); anchorLocalRot = Quaternion.Inverse(Yawl.transform.rotation) * anchor.rotation; }
             walk = Yawl.transform.Find("WALK SAN JUANITO");
@@ -104,7 +121,7 @@ namespace SanJuanShip
             if (walk && walkCols)
             {
                 walk.SetParent(walkCols.transform, false);
-                walk.localPosition = new Vector3(-650f, 0f, -240f); walk.localRotation = Quaternion.identity;
+                walk.localPosition = new Vector3(-750f, 0f, -240f); walk.localRotation = Quaternion.identity;
             }
             // activate once (Awake: save registration, anchor joint), then off - it starts on San Juan's deck
             Yawl.transform.SetParent(world, true);
@@ -114,7 +131,7 @@ namespace SanJuanShip
             // saved dirt mask NRE'd in ApplyNewDirtTexture; GPButtonSteeringWheel's TouchRotateHandle adds its
             // OVRGrabbable there - NRE in IsGrabbed). Vanilla boats too live at least a frame before a save loads.
             Plugin.Instance.StartCoroutine(StowAfterStart());
-            L("built, slots boat " + index + ", grapnel " + (index + 1) + ", ropes " + (index + 2) + ".." + (index + k - 1) + ", launch coil " + coilSave.sceneIndex + "; stowed");
+            L("built, slots boat " + index + ", ropes " + (index + 1) + ".." + (index + k - 1) + ", grapnel " + (index + 5) + ", launch coil " + coilSave.sceneIndex + "; stowed");
         }
 
         static System.Collections.IEnumerator StowAfterStart()
@@ -138,9 +155,37 @@ namespace SanJuanShip
                     Yawl.transform.position = lp; Yawl.transform.rotation = lr;
                     if (anchor) { anchor.position = Yawl.transform.TransformPoint(anchorLocalPos); anchor.rotation = Yawl.transform.rotation * anchorLocalRot; }
                 }
+                // user 2026-12-06: launched yawl was switched OFF again for seconds (DIAG: inactive 2 s after the
+                // launch), sails dead afterwards. Vanilla BoatHorizonPerformanceSwitcher hides a boat by its
+                // BoatHorizon.distanceToPlayer - stale while the yawl lay on the deck (and its next check waits out
+                // a 10-20 s cooldown). Fresh distance before switching on, like BoatHorizon.DistanceCheck.
+                foreach (var h in Yawl.GetComponentsInChildren<BoatHorizon>(true))
+                {
+                    h.distanceToPlayer = Refs.observerMirror ? Vector3.Distance(h.transform.position, Refs.observerMirror.transform.position) : 0f;
+                    h.closeToPlayer = h.distanceToPlayer <= 1000f;
+                    Traverse.Create(h).Field("updateCooldown").SetValue(0f);
+                }
                 if (walk) walk.gameObject.SetActive(true);
                 Yawl.SetActive(true);
                 if (anchor) anchor.gameObject.SetActive(true);
+                // v1.1.2: Stowing the yawl via SetActive(false) right after LoadGame() kills ReefEffectAnimUniversal's
+                // ReenableCloth coroutine (leaving refreshing=true forever) and leaves RopeControllerSailReef at its
+                // currentlyLoading value (1 = unfurled) because Yawl was off during GameState.justStarted.
+                if (place)
+                {
+                    foreach (var rc in Yawl.GetComponentsInChildren<RopeControllerSailReef>(true))
+                    {
+                        float furled = rc.reverseReefing ? 1f : 0f;
+                        rc.currentLength = furled;
+                        Traverse.Create(rc).Field("lastLength").SetValue(1f - furled);
+                        if (rc.sail) rc.sail.currentUnroll = 0f;
+                    }
+                }
+                foreach (var re in Yawl.GetComponentsInChildren<ReefEffectAnimUniversal>(true))
+                {
+                    var tr = Traverse.Create(re);
+                    if (tr.Field("anim").GetValue() != null) re.RefreshCloth();
+                }
                 if (place)
                 {
                     var v = sjRb ? sjRb.GetPointVelocity(Yawl.transform.position) : Vector3.zero;
@@ -363,7 +408,7 @@ namespace SanJuanShip
 
     /// Loading a save: the yawl (and its grapnel) load like any boat - switched on for their own Load (its coroutines
     /// need an active object); the coil's saved 'launched' then decides whether it stays in the water or goes aboard
-    /// (slots load in index order: boat +6, grapnel +7 before the coil +12).
+    /// (slots load in index order: boat +6, grapnel +11 before the coil +12).
     /// user 2026-12-05: after a reload the yawl was BOTH on the deck (stowed model) and in the water. The state used to be
     /// assembled during the load from several hooks (yawl/grapnel prefix = full 'launched' state, coil postfix = final) -
     /// order-dependent. Now: during the load the yawl / grapnel are only switched ON (their own vanilla Load needs an
@@ -405,5 +450,22 @@ namespace SanJuanShip
     internal static class YawlLoadGamePatch
     {
         static void Postfix() { YawlLoader.AfterLoad(); }
+    }
+
+    /// v1.1.2: Widens old saved San Juanito mast lateen sails that were saved with the broken -5 deg counter-clockwise
+    /// limit (from pre-1.1.2 YawlDefaults / forestay walk collider) so existing saves tack cleanly without a shipyard visit.
+    [HarmonyPatch(typeof(SaveableBoatCustomization), "LoadData")]
+    internal static class YawlLateenAngleFixPatch
+    {
+        static void Prefix(SaveableBoatCustomization __instance, SaveBoatCustomizationData data)
+        {
+            if (!__instance || !YawlLoader.Yawl || __instance.gameObject != YawlLoader.Yawl || data == null || data.sails == null) return;
+            foreach (var s in data.sails)
+                if (s != null && s.mastIndex == 0 && s.minAngle > -20f && s.maxAngle > 60f)
+                {
+                    s.minAngle = -89f;
+                    Plugin.Log.LogInfo("San Juanito: widened saved mast sail minAngle to -89 deg");
+                }
+        }
     }
 }
